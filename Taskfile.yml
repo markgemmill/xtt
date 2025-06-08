@@ -1,0 +1,22 @@
+# https://taskfile.dev
+
+version: '3'
+
+vars:
+  GREETING: Hello, World!
+
+tasks:
+  default:
+    cmds:
+      - echo "{{.GREETING}}"
+    silent: true
+
+  build:
+    cmds:
+      - go build -o dist/xtt main.go
+      - ./dist/xtt 
+      - ./dist/xtt sample.xlsx 
+
+  build:win:
+    cmds:
+      - GOOS=windows GOARCH=amd64 go build -o dist/xtt.exe main.go 
