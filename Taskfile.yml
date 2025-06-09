@@ -15,7 +15,8 @@ tasks:
     cmds:
       - go build -o dist/xtt main.go
       - ./dist/xtt 
-      - ./dist/xtt sample.xlsx 
+      # - ./dist/xtt sample.xlsx 
+      - ./dist/xtt sprouts-wsacramento-2025-06-08.xlsx
 
   build:win:
     cmds:

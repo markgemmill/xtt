@@ -101,7 +101,11 @@ type OrderDetail struct {
 
 type OrderHeader struct {
 	Cmpn     string
+	Divn     string
+	Dptn     string
+	Whsn     string
 	Account  string
+	SalesRep string
 	ShipDate string
 	MemoCode string
 	Details  []OrderDetail
@@ -113,13 +117,23 @@ func (o OrderHeader) ToString() string {
 	}
 	sb := strings.Builder{}
 	for _, detail := range o.Details {
-		sb.WriteString(fmt.Sprintf("%s,", o.Cmpn))
-		sb.WriteString(fmt.Sprintf("%s,", o.Account))
-		sb.WriteString(fmt.Sprintf("%s,", o.ShipDate))
-		sb.WriteString(fmt.Sprintf("%s,", o.MemoCode))
-		sb.WriteString(fmt.Sprintf("%s,", detail.ItemCode))
-		sb.WriteString(fmt.Sprintf("%s,", detail.OrderQty))
-		sb.WriteString("\n")
+
+		sb.WriteString(fmt.Sprintf("%3s", "")) // RCDCD and RMTSRC
+		sb.WriteString(fmt.Sprintf("%3s", o.Cmpn))
+		sb.WriteString(fmt.Sprintf("%3s", o.Divn))
+		sb.WriteString(fmt.Sprintf("%3s", o.Dptn))
+		sb.WriteString(fmt.Sprintf("%3s", o.Whsn))
+		sb.WriteString(fmt.Sprintf("%10s", o.Account))
+		sb.WriteString(fmt.Sprintf("%3s", o.SalesRep))
+		sb.WriteString(fmt.Sprintf("%-2s", o.MemoCode))
+		sb.WriteString(fmt.Sprintf("%8s", o.ShipDate))
+		sb.WriteString(fmt.Sprintf("%10s", detail.ItemCode))
+		sb.WriteString(fmt.Sprintf("%4s", detail.OrderQty))
+		sb.WriteString(fmt.Sprintf("%9s", ""))  // PRICE
+		sb.WriteString(fmt.Sprintf("%9s", ""))  // COST
+		sb.WriteString(fmt.Sprintf("%1s", ""))  // BCCD
+		sb.WriteString(fmt.Sprintf("%20s", "")) // PONO
+		sb.WriteString("\r\n")
 	}
 	return sb.String()
 }
@@ -127,6 +141,8 @@ func (o OrderHeader) ToString() string {
 func NewOrder(account string) OrderHeader {
 	return OrderHeader{
 		Cmpn:     "1",
+		Divn:     "1",
+		Dptn:     "1",
 		Account:  strings.Trim(account, " "),
 		ShipDate: Today(),
 		MemoCode: "PO",
@@ -181,6 +197,52 @@ func writeOrders(orders []OrderHeader) {
 	}
 }
 
+type StoreId struct {
+	StoreNo      string
+	DepartmentNo string
+	AccountCode  string
+}
+
+const STORES_SHEET = "STORES"
+
+func loadStoreIds(wb *excelize.File) []StoreId {
+	storeIds := []StoreId{}
+	consecutiveBlanks := 0
+	for x := range 100000 {
+		storeNo, _ := wb.GetCellValue(STORES_SHEET, CellName(0, x))
+		deptNo, _ := wb.GetCellValue(STORES_SHEET, CellName(1, x))
+		acctCode, _ := wb.GetCellValue(STORES_SHEET, CellName(2, x))
+		acctCode = strings.Trim(acctCode, " ")
+
+		// fmt.Printf("%s %s %s\n", storeNo, deptNo, acctCode)
+
+		if consecutiveBlanks > 100 {
+			break
+		}
+
+		if !digitCheck.MatchString(storeNo) {
+			consecutiveBlanks += 1
+			continue
+		}
+		if !digitCheck.MatchString(deptNo) {
+			consecutiveBlanks += 1
+			continue
+		}
+		if !accountNumberCheck.MatchString(acctCode) {
+			consecutiveBlanks += 1
+			continue
+		}
+
+		storeIds = append(storeIds, StoreId{
+			StoreNo:      storeNo,
+			DepartmentNo: deptNo,
+			AccountCode:  acctCode,
+		})
+
+	}
+	return storeIds
+}
+
 func parseExcelFile(wb *excelize.File) []OrderHeader {
 	defer func() {
 		wb.Close()
@@ -222,6 +284,75 @@ func parseExcelFile(wb *excelize.File) []OrderHeader {
 	return orders
 }
 
+func validateAllDigits(values ...string) bool {
+	for _, v := range values {
+		if !digitCheck.MatchString(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func lookupAccountCode(stores []StoreId, storeId, deptId string) (string, error) {
+	for _, store := range stores {
+		if store.StoreNo == storeId && store.DepartmentNo == deptId {
+			return store.AccountCode, nil
+		}
+	}
+	return "", fmt.Errorf("no such account for %s %s", storeId, deptId)
+}
+
+func parseExcelFile2(wb *excelize.File) []OrderHeader {
+	defer func() {
+		wb.Close()
+	}()
+
+	orders := []OrderHeader{}
+
+	_, err := wb.GetSheetIndex(STORES_SHEET)
+	if err != nil {
+		fmt.Println("Spreadsheet does not contain a STORES sheet. Skipping excel parsing.")
+		return orders
+	}
+	storeIds := loadStoreIds(wb)
+
+	fmt.Printf("%d store accounts loaded...\n", len(storeIds))
+
+	sheet := wb.GetSheetName(0)
+	consecutiveBlanks := 0
+
+	for x := range 100000 {
+		if consecutiveBlanks > 10000 {
+			break
+		}
+		storeNo, _ := wb.GetCellValue(sheet, CellName(3, x))
+		deptNo, _ := wb.GetCellValue(sheet, CellName(4, x))
+		itemNo, _ := wb.GetCellValue(sheet, CellName(5, x))
+		ordQty, _ := wb.GetCellValue(sheet, CellName(6, x))
+		if !validateAllDigits(storeNo, deptNo, itemNo, ordQty) {
+			consecutiveBlanks += 1
+			continue
+		}
+		accountCode, err := lookupAccountCode(storeIds, storeNo, deptNo)
+		if err != nil {
+			consecutiveBlanks += 1
+			fmt.Printf("ERROR: %s\n", err)
+			continue
+		}
+
+		order := NewOrder(accountCode)
+		order.Details = append(order.Details, OrderDetail{
+			ItemCode: itemNo,
+			OrderQty: ordQty,
+		})
+
+		orders = append(orders, order)
+
+	}
+
+	return orders
+}
+
 type OrderWriter struct {
 	Orders   []OrderHeader
 	SrcPaths []string
@@ -235,14 +366,17 @@ func (ow *OrderWriter) AddOrders(orders ...OrderHeader) {
 	ow.Orders = append(ow.Orders, orders...)
 }
 
+func (ow *OrderWriter) Filename() string {
+	return fmt.Sprintf("order-loader-%s.txt", time.Now().Format("2006-01-02-150405"))
+}
+
 func (ow *OrderWriter) Write() {
 	sb := strings.Builder{}
 	for _, order := range ow.Orders {
 		sb.WriteString(order.ToString())
 	}
 	fmt.Print(sb.String())
-	filename := "order-loader.txt"
-	os.WriteFile(filename, []byte(sb.String()), os.FileMode(0777))
+	os.WriteFile(ow.Filename(), []byte(sb.String()), os.FileMode(0777))
 }
 
 func NewOrderWriter() *OrderWriter {
@@ -268,9 +402,24 @@ func main() {
 		wb := openExcelFile(arg)
 		fmt.Printf("%s\n", wb.Path)
 		writer.AddSrc(wb.Path)
+
+		// try parsing standard format
 		orders := parseExcelFile(wb)
-		writer.AddOrders(orders...)
-		// writeOrders(orders)
-		writer.Write()
+		if len(orders) > 0 {
+			writer.AddOrders(orders...)
+			writer.Write()
+			continue
+		}
+		// try parsing sprouts format
+		orders = parseExcelFile2(wb)
+		if len(orders) > 0 {
+			writer.AddOrders(orders...)
+			writer.Write()
+			continue
+		}
+
+		fmt.Println("There are no orders in this file!")
 	}
+
+	fmt.Println("All files processed.")
 }
